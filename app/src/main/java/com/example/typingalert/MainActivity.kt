@@ -261,6 +261,11 @@ private fun TypingAlertScreen(openDeletedTab: MutableStateFlow<Boolean>) {
             }
 
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text(
+                "TelVanishLog v2.0 • Made by Sobhan Vahedi",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -48,9 +48,9 @@ class TypingDetectorService : Service() {
             manager.createNotificationChannel(
                 NotificationChannel(
                     ONGOING_CHANNEL_ID,
-                    "Typing detector",
+                    "TelVanishLog status",
                     NotificationManager.IMPORTANCE_LOW
-                ).apply { description = "Ongoing status for Telegram typing detection" }
+                    ).apply { description = "Ongoing status for TelVanishLog" }
             )
             manager.createNotificationChannel(
                 NotificationChannel(
@@ -71,7 +71,7 @@ class TypingDetectorService : Service() {
         )
         return NotificationCompat.Builder(this, ONGOING_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Typing Detector Active")
+            .setContentTitle("TelVanishLog Active")
             .setContentText(
                 if (TelegramClientManager.monitoring.value) "Monitoring private Telegram chats"
                 else "Monitoring paused"

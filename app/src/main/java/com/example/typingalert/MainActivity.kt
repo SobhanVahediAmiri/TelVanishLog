@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TelegramClientManager.preload(applicationContext)
         setContent {
             TypingAlertTheme {
                 LaunchedEffect(Unit) {
@@ -80,12 +82,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TypingAlertScreen() {
+    val context = LocalContext.current
+    val hasApiCredentials by TelegramClientManager.hasApiCredentials.collectAsState()
     val authState by TelegramClientManager.authorizationState.collectAsState()
     val history by TelegramClientManager.history.collectAsState()
     val monitoring by TelegramClientManager.monitoring.collectAsState()
     val delaySeconds by TelegramClientManager.delaySeconds.collectAsState()
     val error by TelegramClientManager.error.collectAsState()
     val scope = rememberCoroutineScope()
+    var apiIdInput by rememberSaveable(hasApiCredentials) { mutableStateOf("") }
+    var apiHashInput by rememberSaveable(hasApiCredentials) { mutableStateOf("") }
     var authInput by rememberSaveable(authState?.javaClass?.name) { mutableStateOf("") }
 
     Scaffold { contentPadding ->
@@ -98,92 +104,149 @@ private fun TypingAlertScreen() {
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("TypingAlert", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("TelVanishLog", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Private chat typing alerts",
+                    "Private chat activity alerts",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            when (authState) {
-                is TdApi.AuthorizationStateReady -> {
-                    MonitoringControls(
-                        monitoring = monitoring,
-                        delaySeconds = delaySeconds,
-                        onMonitoringChange = TelegramClientManager::setMonitoring,
-                        onDelayChange = TelegramClientManager::setDelaySeconds,
-                        onLogout = { scope.launch { TelegramClientManager.logOut() } }
+            if (!hasApiCredentials) {
+                ApiCredentialsForm(
+                    apiId = apiIdInput,
+                    apiHash = apiHashInput,
+                    onApiIdChange = { apiIdInput = it },
+                    onApiHashChange = { apiHashInput = it },
+                    onSubmit = {
+                        TelegramClientManager.submitApiCredentials(context, apiIdInput, apiHashInput)
+                    }
+                )
+            } else {
+                when (authState) {
+                    is TdApi.AuthorizationStateReady -> {
+                        MonitoringControls(
+                            monitoring = monitoring,
+                            delaySeconds = delaySeconds,
+                            onMonitoringChange = TelegramClientManager::setMonitoring,
+                            onDelayChange = TelegramClientManager::setDelaySeconds,
+                            onLogout = { scope.launch { TelegramClientManager.logOut() } }
+                        )
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Alert history", style = MaterialTheme.typography.titleLarge)
+                            if (history.isNotEmpty()) {
+                                OutlinedButton(onClick = TelegramClientManager::clearHistory) {
+                                    Text("Clear history")
+                                }
+                            }
+                        }
+                        if (history.isEmpty()) {
+                            Text("No alerts yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            history.forEachIndexed { index, entry ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(entry.contactName, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Started typing at ${TelegramClientManager.formatTime(entry.timestamp)}, then stopped without sending.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (index != history.lastIndex) HorizontalDivider()
+                            }
+                        }
+                    }
+
+                    is TdApi.AuthorizationStateWaitPhoneNumber -> AuthForm(
+                        title = "Connect Telegram",
+                        message = "Enter the phone number associated with your account.",
+                        value = authInput,
+                        label = "Phone number",
+                        keyboardType = KeyboardType.Phone,
+                        onValueChange = { authInput = it },
+                        onSubmit = { scope.launch { TelegramClientManager.submitPhoneNumber(authInput) } }
                     )
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Alert history", style = MaterialTheme.typography.titleLarge)
-                        if (history.isNotEmpty()) {
-                            OutlinedButton(onClick = TelegramClientManager::clearHistory) {
-                                Text("Clear history")
-                            }
-                        }
-                    }
-                    if (history.isEmpty()) {
-                        Text("No alerts yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        history.forEachIndexed { index, entry ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(entry.contactName, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "Started typing at ${TelegramClientManager.formatTime(entry.timestamp)}, then stopped without sending.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (index != history.lastIndex) HorizontalDivider()
-                        }
-                    }
+
+                    is TdApi.AuthorizationStateWaitCode -> AuthForm(
+                        title = "Verification code",
+                        message = "Enter the code Telegram sent you.",
+                        value = authInput,
+                        label = "Code",
+                        keyboardType = KeyboardType.Number,
+                        onValueChange = { authInput = it },
+                        onSubmit = { scope.launch { TelegramClientManager.submitCode(authInput) } }
+                    )
+
+                    is TdApi.AuthorizationStateWaitPassword -> AuthForm(
+                        title = "Two-step verification",
+                        message = "Enter your Telegram 2FA password.",
+                        value = authInput,
+                        label = "Password",
+                        keyboardType = KeyboardType.Password,
+                        password = true,
+                        onValueChange = { authInput = it },
+                        onSubmit = { scope.launch { TelegramClientManager.submitPassword(authInput) } }
+                    )
+
+                    is TdApi.AuthorizationStateWaitTdlibParameters -> AuthStatus("Preparing secure Telegram storage...")
+                    null -> AuthStatus("Starting Telegram connection...")
+                    else -> AuthStatus(
+                        "Telegram authorization: ${authState?.javaClass?.simpleName?.removePrefix("AuthorizationState") ?: "Connecting"}"
+                    )
                 }
 
-                is TdApi.AuthorizationStateWaitPhoneNumber -> AuthForm(
-                    title = "Connect Telegram",
-                    message = "Enter the phone number associated with your account.",
-                    value = authInput,
-                    label = "Phone number",
-                    keyboardType = KeyboardType.Phone,
-                    onValueChange = { authInput = it },
-                    onSubmit = { scope.launch { TelegramClientManager.submitPhoneNumber(authInput) } }
-                )
-
-                is TdApi.AuthorizationStateWaitCode -> AuthForm(
-                    title = "Verification code",
-                    message = "Enter the code Telegram sent you.",
-                    value = authInput,
-                    label = "Code",
-                    keyboardType = KeyboardType.Number,
-                    onValueChange = { authInput = it },
-                    onSubmit = { scope.launch { TelegramClientManager.submitCode(authInput) } }
-                )
-
-                is TdApi.AuthorizationStateWaitPassword -> AuthForm(
-                    title = "Two-step verification",
-                    message = "Enter your Telegram 2FA password.",
-                    value = authInput,
-                    label = "Password",
-                    keyboardType = KeyboardType.Password,
-                    password = true,
-                    onValueChange = { authInput = it },
-                    onSubmit = { scope.launch { TelegramClientManager.submitPassword(authInput) } }
-                )
-
-                is TdApi.AuthorizationStateWaitTdlibParameters -> AuthStatus("Preparing secure Telegram storage...")
-                null -> AuthStatus("Starting Telegram connection...")
-                else -> AuthStatus(
-                    "Telegram authorization: ${authState?.javaClass?.simpleName?.removePrefix("AuthorizationState") ?: "Connecting"}"
-                )
+                if (authState !is TdApi.AuthorizationStateReady) {
+                    OutlinedButton(onClick = { scope.launch { TelegramClientManager.clearApiCredentials() } }) {
+                        Text("Change API credentials")
+                    }
+                }
             }
 
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable
+private fun ApiCredentialsForm(
+    apiId: String,
+    apiHash: String,
+    onApiIdChange: (String) -> Unit,
+    onApiHashChange: (String) -> Unit,
+    onSubmit: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Telegram API setup", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Get your own free API ID and API Hash at my.telegram.org under \"API development tools\". They stay stored only on your device.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = apiId,
+            onValueChange = onApiIdChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("API ID") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+        )
+        OutlinedTextField(
+            value = apiHash,
+            onValueChange = onApiHashChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("API Hash") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
+        )
+        Button(
+            onClick = onSubmit,
+            enabled = apiId.isNotBlank() && apiHash.isNotBlank()
+        ) {
+            Text("Continue")
         }
     }
 }

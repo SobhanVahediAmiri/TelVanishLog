@@ -1,10 +1,10 @@
 package com.example.typingalert
 
-import android.util.Log
 import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -29,7 +29,6 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-
 data class AlertEntry(val contactName: String, val timestamp: Long)
 
 object TelegramClientManager {
@@ -37,6 +36,8 @@ object TelegramClientManager {
     private const val HISTORY_KEY = "alert_history"
     private const val MONITORING_KEY = "monitoring"
     private const val DELAY_KEY = "delay_seconds"
+    private const val API_ID_KEY = "telegram_api_id"
+    private const val API_HASH_KEY = "telegram_api_hash"
     private const val ALERT_CHANNEL_ID = "typing_alerts"
     private const val MAX_HISTORY_ENTRIES = 100
 
@@ -46,7 +47,7 @@ object TelegramClientManager {
     private val nonPrivateChatIds = ConcurrentHashMap.newKeySet<Long>()
     @Volatile private var client: TdClient? = null
     @Volatile private var currentUserId: Long? = null
-    @Volatile private var preferences: android.content.SharedPreferences? = null
+    @Volatile private var preferences: SharedPreferences? = null
     @Volatile private var appContext: Context? = null
     @Volatile private var clientInitialized = false
     private var updateCollector: Job? = null
@@ -54,6 +55,8 @@ object TelegramClientManager {
     @Volatile private var recreateOnClose = false
     @Volatile private var getMeJob: Job? = null
 
+    private val _hasApiCredentials = MutableStateFlow(false)
+    val hasApiCredentials: StateFlow<Boolean> = _hasApiCredentials.asStateFlow()
     private val _authorizationState = MutableStateFlow<TdApi.AuthorizationState?>(null)
     val authorizationState: StateFlow<TdApi.AuthorizationState?> = _authorizationState.asStateFlow()
     private val _history = MutableStateFlow<List<AlertEntry>>(emptyList())
@@ -66,21 +69,42 @@ object TelegramClientManager {
     val error: StateFlow<String?> = _error.asStateFlow()
 
     @Synchronized
-    fun initialize(context: Context, serviceScope: CoroutineScope) {
+    private fun ensurePrefs(context: Context): SharedPreferences {
         val app = context.applicationContext
         appContext = app
+        val existing = preferences
+        if (existing != null) return existing
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        preferences = prefs
+        _history.value = loadHistory()
+        _monitoring.value = prefs.getBoolean(MONITORING_KEY, true)
+        _delaySeconds.value = prefs.getInt(DELAY_KEY, 15).coerceIn(10, 60)
+        val savedId = prefs.getInt(API_ID_KEY, 0)
+        val savedHash = prefs.getString(API_HASH_KEY, "")?.trim().orEmpty()
+        _hasApiCredentials.value = savedId > 0 && savedHash.isNotEmpty()
+        return prefs
+    }
+
+    @Synchronized
+    fun initialize(context: Context, serviceScope: CoroutineScope) {
+        val prefs = ensurePrefs(context)
         collectorScope = serviceScope
+
+        val apiId = prefs.getInt(API_ID_KEY, 0)
+        val apiHash = prefs.getString(API_HASH_KEY, "")?.trim().orEmpty()
+        if (apiId <= 0 || apiHash.isEmpty()) {
+            _hasApiCredentials.value = false
+            return
+        }
+        _hasApiCredentials.value = true
+
         if (client == null) {
-            preferences = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _history.value = loadHistory()
-            _monitoring.value = preferences?.getBoolean(MONITORING_KEY, true) ?: true
-            _delaySeconds.value = preferences?.getInt(DELAY_KEY, 15)?.coerceIn(10, 60) ?: 15
             try {
-                val databaseDirectory = File(app.filesDir, "tdlib").apply { mkdirs() }
+                val databaseDirectory = File(context.applicationContext.filesDir, "tdlib").apply { mkdirs() }
                 client = TdClient(
                     filesDir = databaseDirectory.absolutePath,
-                    apiId = BuildConfig.TELEGRAM_API_ID,
-                    apiHash = BuildConfig.TELEGRAM_API_HASH,
+                    apiId = apiId,
+                    apiHash = apiHash,
                     verbosityLevel = 1
                 )
             } catch (exception: Exception) {
@@ -93,7 +117,7 @@ object TelegramClientManager {
         val tdClient = client ?: return
         if (updateCollector?.isActive != true) {
             updateCollector = serviceScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                tdClient.updates.collect(::handleUpdate)
+                tdClient.updates.collect { update -> handleUpdate(tdClient, update) }
             }
             if (!clientInitialized) {
                 tdClient.init()
@@ -102,7 +126,53 @@ object TelegramClientManager {
         }
     }
 
-    private fun handleUpdate(update: TdApi.Update) {
+    fun preload(context: Context) {
+        ensurePrefs(context)
+    }
+
+    fun submitApiCredentials(context: Context, apiIdInput: String, apiHashInput: String) {
+        val parsedId = apiIdInput.trim().toIntOrNull()
+        val cleanedHash = apiHashInput.trim()
+        if (parsedId == null || parsedId <= 0) {
+            _error.value = "Enter a valid numeric API ID from my.telegram.org."
+            return
+        }
+        if (cleanedHash.length < 10 || cleanedHash.any { it.isWhitespace() }) {
+            _error.value = "Enter a valid API Hash from my.telegram.org."
+            return
+        }
+        val prefs = ensurePrefs(context)
+        _error.value = null
+        prefs.edit()
+            .putInt(API_ID_KEY, parsedId)
+            .putString(API_HASH_KEY, cleanedHash)
+            .apply()
+        _hasApiCredentials.value = true
+        val app = context.applicationContext
+        val scope = collectorScope ?: engineScope
+        engineScope.launch { initialize(app, scope) }
+    }
+
+    suspend fun clearApiCredentials() {
+        _error.value = null
+        recreateOnClose = false
+        preferences?.edit()
+            ?.remove(API_ID_KEY)
+            ?.remove(API_HASH_KEY)
+            ?.apply()
+        _hasApiCredentials.value = false
+        val tdClient = client
+        if (tdClient != null) {
+            val closedResult = runCatching { tdClient.send(TdApi.Close()) }
+            if (closedResult.isFailure) {
+                handleClientClosed(tdClient)
+            }
+        } else {
+            _authorizationState.value = null
+        }
+    }
+
+    private fun handleUpdate(tdClient: TdClient, update: TdApi.Update) {
         when (update) {
             is TdApi.UpdateAuthorizationState -> {
                 _authorizationState.value = update.authorizationState
@@ -113,12 +183,11 @@ object TelegramClientManager {
                             getMeJob = engineScope.launch { fetchCurrentUserId() }
                         }
                     }
-                    is TdApi.AuthorizationStateClosed -> handleClientClosed()
+                    is TdApi.AuthorizationStateClosed -> handleClientClosed(tdClient)
                 }
             }
 
             is TdApi.UpdateChatAction -> {
-                Log.d("TypingAlert", "UpdateChatAction chatId=${update.chatId} action=${update.action.javaClass.simpleName} sender=${update.senderId.javaClass.simpleName} ownId=$currentUserId monitoring=${_monitoring.value}")
                 val sender = update.senderId
                 val ownUserId = currentUserId
                 if (ownUserId == null) {
@@ -135,7 +204,6 @@ object TelegramClientManager {
             }
 
             is TdApi.UpdateNewMessage -> {
-                Log.d("TypingAlert", "UpdateNewMessage chatId=${update.message.chatId} isOutgoing=${update.message.isOutgoing}")
                 if (!update.message.isOutgoing) {
                     synchronized(pendingAlerts) {
                         val chatId = update.message.chatId
@@ -147,24 +215,28 @@ object TelegramClientManager {
         }
     }
 
-    private fun handleClientClosed() {
-        stopDetection()
-        currentUserId = null
-        getMeJob?.cancel()
-        getMeJob = null
-        nonPrivateChatIds.clear()
+    private fun handleClientClosed(closedClient: TdClient) {
         val shouldRecreate: Boolean
         val app: Context?
         val scope: CoroutineScope?
         synchronized(this) {
+            if (client !== closedClient) return
+            stopDetection()
+            currentUserId = null
+            getMeJob?.cancel()
+            getMeJob = null
+            nonPrivateChatIds.clear()
             updateCollector?.cancel()
             updateCollector = null
             client = null
             clientInitialized = false
-            shouldRecreate = recreateOnClose
+            shouldRecreate = recreateOnClose && _hasApiCredentials.value
             recreateOnClose = false
             app = appContext
             scope = collectorScope
+            if (!_hasApiCredentials.value) {
+                _authorizationState.value = null
+            }
         }
         if (shouldRecreate && app != null && scope != null && scope.coroutineContext[Job]?.isActive == true) {
             engineScope.launch { initialize(app, scope) }
@@ -172,42 +244,36 @@ object TelegramClientManager {
     }
 
     private suspend fun fetchCurrentUserId() {
-            val delays = longArrayOf(1000L, 2000L, 5000L, 10000L)
-            for (attempt in 0..delays.size) {
-                val tdClient = client ?: return
-                if (_authorizationState.value !is TdApi.AuthorizationStateReady) return
-                try {
-                    val me = tdClient.send(TdApi.GetMe())
-                    if (me != null) {
-                        currentUserId = me.id
-                        _error.value = null
-                        Log.d("TypingAlert", "GetMe succeeded: currentUserId=${me.id}")
-                        runCatching { tdClient.send(TdApi.LoadChats(TdApi.ChatListMain(), 100)) }
-                        return
-                    }
-                    if (attempt == delays.size) return
-                } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
-                    throw cancelled
-                } catch (exception: Exception) {
-                    if (attempt == delays.size) {
-                        _error.value = exception.message ?: "Unable to verify Telegram account."
-                        return
-                    }
+        val delays = longArrayOf(1000L, 2000L, 5000L, 10000L)
+        for (attempt in 0..delays.size) {
+            val tdClient = client ?: return
+            if (_authorizationState.value !is TdApi.AuthorizationStateReady) return
+            try {
+                val me = tdClient.send(TdApi.GetMe())
+                if (me != null) {
+                    currentUserId = me.id
+                    _error.value = null
+                    runCatching { tdClient.send(TdApi.LoadChats(TdApi.ChatListMain(), 100)) }
+                    return
                 }
-                delay(delays[attempt])
+                if (attempt == delays.size) return
+            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancelled
+            } catch (exception: Exception) {
+                if (attempt == delays.size) {
+                    _error.value = exception.message ?: "Unable to verify Telegram account."
+                    return
+                }
             }
+            delay(delays[attempt])
         }
+    }
 
     private suspend fun processTyping(chatId: Long, messageVersion: Long) {
         val tdClient = client ?: return
-        val chat = runCatching { tdClient.send(TdApi.GetChat(chatId)) }.getOrNull()
-        if (chat == null) {
-            Log.d("TypingAlert", "GetChat($chatId) returned null")
-            return
-        }
+        val chat = runCatching { tdClient.send(TdApi.GetChat(chatId)) }.getOrNull() ?: return
         val privateChat = chat.type as? TdApi.ChatTypePrivate
         if (privateChat == null) {
-            Log.d("TypingAlert", "Skipping non-private chat $chatId type=${chat.type.javaClass.simpleName}")
             nonPrivateChatIds.add(chatId)
             return
         }
@@ -231,13 +297,11 @@ object TelegramClientManager {
                 if (expired != null && _monitoring.value) createAlert(name, startedAt)
             }
             pendingAlerts[chatId] = PendingAlert(token, startedAt, job)
-            Log.d("TypingAlert", "Scheduled alert for $name in ${_delaySeconds.value}s")
             job.start()
         }
     }
 
     private fun createAlert(contactName: String, timestamp: Long) {
-        Log.d("TypingAlert", "Firing alert for $contactName")
         _history.value = (listOf(AlertEntry(contactName, timestamp)) + _history.value)
             .take(MAX_HISTORY_ENTRIES)
         saveHistory(_history.value)

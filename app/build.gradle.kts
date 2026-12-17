@@ -1,4 +1,3 @@
-import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -9,22 +8,12 @@ android {
     namespace = "com.example.typingalert"
     compileSdk = 35
 
-    val localProperties = Properties().apply {
-        rootProject.file("local.properties").inputStream().use { load(it) }
-    }
-
     defaultConfig {
         applicationId = "com.example.typingalert"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-
-        buildConfigField("int", "TELEGRAM_API_ID", localProperties.getProperty("TELEGRAM_API_ID", "0"))
-        val apiHash = localProperties.getProperty("TELEGRAM_API_HASH", "YOUR_TELEGRAM_API_HASH")
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-        buildConfigField("String", "TELEGRAM_API_HASH", "\"$apiHash\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -9,11 +9,15 @@
         <exclude domain="root" path="tdlib" />
         <exclude domain="root" path="files/tdlib" />
         <exclude domain="sharedpref" path="typing_alert_settings.xml" />
+        <exclude domain="file" path="vanish_media" />
+        <exclude domain="root" path="files/vanish_media" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="tdlib" />
         <exclude domain="root" path="tdlib" />
         <exclude domain="root" path="files/tdlib" />
         <exclude domain="sharedpref" path="typing_alert_settings.xml" />
+        <exclude domain="file" path="vanish_media" />
+        <exclude domain="root" path="files/vanish_media" />
     </device-transfer>
 </data-extraction-rules>

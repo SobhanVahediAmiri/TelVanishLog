@@ -50,7 +50,10 @@ class TypingDetectorService : Service() {
                     ONGOING_CHANNEL_ID,
                     "TelVanishLog status",
                     NotificationManager.IMPORTANCE_LOW
-                    ).apply { description = "Ongoing status for TelVanishLog" }
+                ).apply {
+                    description = "Ongoing status for TelVanishLog"
+                    setShowBadge(false)
+                }
             )
             manager.createNotificationChannel(
                 NotificationChannel(

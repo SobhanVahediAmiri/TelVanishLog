@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.typingalert"
+        applicationId = "com.sobhan.telvanishlog"
         minSdk = 26
         targetSdk = 35
         versionCode = 2
@@ -18,12 +18,23 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = providers.gradleProperty("TVL_STORE_FILE").orNull
+            if (storePath != null) {
+                storeFile = file(storePath)
+                storePassword = providers.gradleProperty("TVL_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("TVL_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("TVL_KEY_PASSWORD").get()
+            }
+        }
+    }
+
     buildTypes {
         release {
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("release")
             optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                enable = false
             }
         }
     }

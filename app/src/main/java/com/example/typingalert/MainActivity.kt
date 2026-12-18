@@ -214,7 +214,7 @@ private fun TypingAlertScreen(openDeletedTab: MutableStateFlow<Boolean>) {
                         keyboardType = KeyboardType.Phone,
                         onValueChange = { authInput = it },
                         onSubmit = {
-                            scope.launch { TelegramClientManager.submitPhoneNumber(authInput) }
+                            val typed = authInput; scope.launch { TelegramClientManager.submitPhoneNumber(typed) }
                             authInput = ""
                         }
                     )
@@ -227,7 +227,7 @@ private fun TypingAlertScreen(openDeletedTab: MutableStateFlow<Boolean>) {
                         keyboardType = KeyboardType.Number,
                         onValueChange = { authInput = it },
                         onSubmit = {
-                            scope.launch { TelegramClientManager.submitCode(authInput) }
+                            val typed = authInput; scope.launch { TelegramClientManager.submitCode(typed) }
                             authInput = ""
                         }
                     )
@@ -241,7 +241,7 @@ private fun TypingAlertScreen(openDeletedTab: MutableStateFlow<Boolean>) {
                         password = true,
                         onValueChange = { authInput = it },
                         onSubmit = {
-                            scope.launch { TelegramClientManager.submitPassword(authInput) }
+                            val typed = authInput; scope.launch { TelegramClientManager.submitPassword(typed) }
                             authInput = ""
                         }
                     )

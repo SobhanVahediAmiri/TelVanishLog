@@ -1,5 +1,6 @@
 package com.example.typingalert
 
+import android.util.Log
 import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
@@ -61,8 +62,9 @@ object TelegramClientManager {
     private val incomingMessageVersions = ConcurrentHashMap<Long, Long>()
     private val cachedUnreadMessages = ConcurrentHashMap<String, CachedUnreadMessage>()
     private val lastReadInboxMessageIds = ConcurrentHashMap<Long, Long>()
-    private val outgoingMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val outgoingMessageIds: MutableSet<Long> = java.util.Collections.synchronizedSet(LinkedHashSet<Long>())
     private val deletedWhileDownloading = ConcurrentHashMap<String, Boolean>()
+    private val inFlightCaches = ConcurrentHashMap.newKeySet<String>()
     private val downloadSemaphore = Semaphore(2)
     private val nonPrivateChatIds = ConcurrentHashMap.newKeySet<Long>()
     @Volatile private var client: TdClient? = null
@@ -327,7 +329,19 @@ object TelegramClientManager {
     }
 
     private suspend fun cacheIncomingMessage(tdClient: TdClient, message: TdApi.Message) {
+        val flightKey = cachedKey(message.chatId, message.id)
+        inFlightCaches.add(flightKey)
+        try {
+            cacheIncomingMessageInner(tdClient, message)
+        } finally {
+            inFlightCaches.remove(flightKey)
+            deletedWhileDownloading.remove(flightKey)
+        }
+    }
+
+    private suspend fun cacheIncomingMessageInner(tdClient: TdClient, message: TdApi.Message) {
         if (message.isOutgoing) return
+        if (message.selfDestructType != null) { addOutgoingMessageId(message.id); return }
         if (nonPrivateChatIds.contains(message.chatId)) return
         val chat = runCatching { tdClient.send(TdApi.GetChat(message.chatId)) }.getOrNull() ?: return
         val privateChat = chat.type as? TdApi.ChatTypePrivate
@@ -382,10 +396,15 @@ object TelegramClientManager {
                 cachedUnreadMessages.remove(key)
                 var attached = false
                 _deletedMessages.update { current ->
+                    attached = false
                     current.map { deleted ->
                         if (deleted.chatId == entry.chatId && deleted.messageId == entry.messageId) {
                             attached = true
                             deleted.copy(
+                                senderName = entry.senderName,
+                                sentTimestamp = entry.sentTimestamp,
+                                contentType = entry.contentType,
+                                text = entry.text,
                                 mediaKind = entry.mediaKind,
                                 mediaPath = entry.mediaPath,
                                 thumbnailPath = entry.thumbnailPath,
@@ -397,7 +416,10 @@ object TelegramClientManager {
                     }
                 }
                 saveDeletedMessages()
-                if (attached) enforceDeletedMediaCap()
+                if (attached) enforceDeletedMediaCap() else {
+                    entry.mediaPath?.let { deleteMediaFile(it) }
+                    entry.thumbnailPath?.let { deleteMediaFile(it) }
+                }
                 saveCachedUnreadMessages()
                 return
             }
@@ -543,7 +565,11 @@ object TelegramClientManager {
             }
             if (downloaded == null) return null
             val localPath = downloaded.local.path
-            if (downloaded.local.isDownloadingCompleted && localPath.isNotBlank()) copyToVanishMedia(localPath) else null
+            if (downloaded.local.isDownloadingCompleted && localPath.isNotBlank()) {
+                val copied = copyToVanishMedia(localPath)
+                if (copied != null) runCatching { tdClient.send(TdApi.DeleteFile(file.id)) }
+                copied
+            } else null
         } catch (_: Exception) {
             null
         }
@@ -591,6 +617,7 @@ object TelegramClientManager {
         val now = System.currentTimeMillis()
         var deletedContactName = senderName
         var addedEntry = false
+        var unknownCount = 0
 
         update.messageIds.forEach { messageId ->
             val readId = maxOf(
@@ -602,9 +629,11 @@ object TelegramClientManager {
             if (outgoingMessageIds.contains(messageId)) return@forEach
             val key = cachedKey(update.chatId, messageId)
             deletedWhileDownloading[key] = true
+            if (!inFlightCaches.contains(key)) deletedWhileDownloading.remove(key)
             val cached = synchronized(cachedUnreadMessages) {
                 cachedUnreadMessages.remove(key)
             }
+            if (cached == null && !deletedWhileDownloading.containsKey(key)) { unknownCount++; return@forEach }
             if (cached != null) {
                 val entry = DeletedMessageEntry(
                     chatId = update.chatId,
@@ -646,6 +675,23 @@ object TelegramClientManager {
         }
 
         saveCachedUnreadMessages()
+        if (unknownCount > 0) {
+            val summary = if (unknownCount == 1) "A message was deleted (direction and content unknown)"
+                else "$unknownCount messages were deleted (direction and content unknown)"
+            addDeletedMessage(
+                DeletedMessageEntry(
+                    chatId = update.chatId,
+                    messageId = 0L,
+                    senderName = senderName,
+                    sentTimestamp = 0L,
+                    deletedTimestamp = now,
+                    contentType = "Unavailable",
+                    mediaKind = MediaKind.UNAVAILABLE,
+                    text = summary
+                )
+            )
+            addedEntry = true
+        }
         if (addedEntry) postDeletedNotification(deletedContactName, now)
     }
 
@@ -827,6 +873,22 @@ object TelegramClientManager {
     }
 
     private fun addDeletedMessage(entry: DeletedMessageEntry) {
+        var removed: List<DeletedMessageEntry> = emptyList()
+        _deletedMessages.update { currentList ->
+            val next = (listOf(entry) + currentList).take(100)
+            removed = currentList.filterNot { it in next }
+            next
+        }
+        removed.forEach { removedEntry ->
+            removedEntry.mediaPath?.let { deleteMediaFile(it) }
+            removedEntry.thumbnailPath?.let { deleteMediaFile(it) }
+        }
+        saveDeletedMessages()
+        enforceDeletedMediaCap()
+    }
+
+    @Suppress("unused")
+    private fun addDeletedMessageOld(entry: DeletedMessageEntry) {
         var evicted: List<DeletedMessageEntry>
         val removed = synchronized(this) {
             val current = _deletedMessages.value
@@ -932,7 +994,7 @@ object TelegramClientManager {
             outgoingMessageIds.clear()
             for (index in 0 until array.length()) outgoingMessageIds.add(array.optLong(index))
             while (outgoingMessageIds.size > MAX_OUTGOING_IDS) {
-                outgoingMessageIds.firstOrNull()?.let { outgoingMessageIds.remove(it) }
+                synchronized(outgoingMessageIds) { outgoingMessageIds.firstOrNull()?.let { outgoingMessageIds.remove(it) } }
             }
         }.onFailure { prefs.edit().remove(OUTGOING_IDS_KEY).apply() }
     }
@@ -941,10 +1003,10 @@ object TelegramClientManager {
         if (messageId == 0L) return
         outgoingMessageIds.add(messageId)
         while (outgoingMessageIds.size > MAX_OUTGOING_IDS) {
-            outgoingMessageIds.firstOrNull()?.let { outgoingMessageIds.remove(it) }
+            synchronized(outgoingMessageIds) { outgoingMessageIds.firstOrNull()?.let { outgoingMessageIds.remove(it) } }
         }
         val array = JSONArray()
-        outgoingMessageIds.forEach { array.put(it) }
+        synchronized(outgoingMessageIds) { outgoingMessageIds.forEach { array.put(it) } }
         preferences?.edit()?.putString(OUTGOING_IDS_KEY, array.toString())?.apply()
     }
 
@@ -954,11 +1016,13 @@ object TelegramClientManager {
         lastReadInboxMessageIds.clear()
         outgoingMessageIds.clear()
         deletedWhileDownloading.clear()
+        _history.update { emptyList() }
         preferences?.edit()
             ?.remove(DELETED_HISTORY_KEY)
             ?.remove(CACHED_MESSAGES_KEY)
             ?.remove(LAST_READ_KEY)
             ?.remove(OUTGOING_IDS_KEY)
+            ?.remove(HISTORY_KEY)
             ?.apply()
         val mediaDir = appContext?.filesDir?.let { File(it, "vanish_media") }
         mediaDir?.listFiles()?.forEach { file -> runCatching { file.deleteRecursively() } }
@@ -982,6 +1046,45 @@ object TelegramClientManager {
     }
 
     private fun enforceDeletedMediaCap() {
+        var pathsToDelete: List<String> = emptyList()
+        _deletedMessages.update { current ->
+            fun sizeOf(e: DeletedMessageEntry): Long =
+                listOf(e.mediaPath, e.thumbnailPath).filterNotNull().sumOf { p ->
+                    runCatching { File(p).length() }.getOrDefault(0L)
+                }
+            var total = current.sumOf { sizeOf(it) }
+            if (total <= MAX_DELETED_MEDIA_BYTES) {
+                pathsToDelete = emptyList()
+                current
+            } else {
+                val paths = mutableListOf<String>()
+                val result = current.toMutableList()
+                for (entry in current.sortedBy { it.deletedTimestamp }) {
+                    if (total <= MAX_DELETED_MEDIA_BYTES) break
+                    val size = sizeOf(entry)
+                    if (size == 0L) continue
+                    entry.mediaPath?.let { paths.add(it) }
+                    entry.thumbnailPath?.let { paths.add(it) }
+                    val index = result.indexOf(entry)
+                    if (index >= 0) {
+                        result[index] = entry.copy(
+                            mediaPath = null,
+                            thumbnailPath = null,
+                            mediaLabel = "Media removed (storage limit)"
+                        )
+                    }
+                    total -= size
+                }
+                pathsToDelete = paths
+                result
+            }
+        }
+        pathsToDelete.forEach { deleteMediaFile(it) }
+        saveDeletedMessages()
+    }
+
+    @Suppress("unused")
+    private fun enforceDeletedMediaCapOld() {
         var totalBytes = _deletedMessages.value.sumOf { entry ->
             listOf(entry.mediaPath, entry.thumbnailPath).filterNotNull().sumOf { path ->
                 runCatching { File(path).length() }.getOrDefault(0L)

@@ -1,8 +1,28 @@
-# TelVanishLog
+<p align="center">
+  <img src="docs/icon.png" alt="TelVanishLog icon" width="120" />
+</p>
 
-A privacy-first Android utility built with **Kotlin**, **Jetpack Compose**, and **TDLib** (`tdlib-android`) that monitors 1-on-1 private Telegram chat activity locally on your device—alerting you when someone starts typing and abandons a message, and preserving unread messages deleted before you open them.
+<h1 align="center">TelVanishLog</h1>
+
+<p align="center">
+  A privacy-first Android utility built with <strong>Kotlin</strong>, <strong>Jetpack Compose</strong>, and <strong>TDLib</strong> (<code>tdlib-android</code>) for 1-on-1 Telegram typing alerts &amp; unseen deleted message preservation.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SobhanVahediAmiri/TelVanishLog/releases/latest"><strong>Download Latest APK (v2.0)</strong></a>
+</p>
 
 > **100% Local & Bring-Your-Own-Keys:** There is no backend server, no analytics, and no embedded API keys. Every user connects directly to Telegram using their own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screen-typing.png" alt="Typing alerts tab" width="260" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/screen-deleted.png" alt="Deleted messages tab" width="260" />
+</p>
 
 ---
 
@@ -28,6 +48,18 @@ A privacy-first Android utility built with **Kotlin**, **Jetpack Compose**, and 
 ---
 
 ## Architecture & Engineering Highlights
+
+```mermaid
+flowchart LR
+    TG[Telegram Servers] <--> TD[TDLib / TdClient]
+    TD --> SVC[TypingDetectorService<br/>Foreground Service]
+    SVC --> MGR[TelegramClientManager<br/>StateFlows & Coroutines]
+    MGR -->|UpdateChatAction| TMR[Per-Chat Debounce Timer<br/>10s–60s]
+    MGR -->|UpdateNewMessage / Delete| CACHE[Unread Cache + vanish_media/<br/>30 MB cap · Read Tombstones]
+    TMR --> NOTIF[Private Notifications<br/>VISIBILITY_PRIVATE]
+    CACHE --> NOTIF
+    MGR --> UI[Jetpack Compose UI<br/>Typing & Deleted Tabs]
+```
 
 - **Stack:** Kotlin, Jetpack Compose (Material 3), Coroutines & `StateFlow`, TDLib (`io.github.tdlib-android:core` & `ktx`), Foreground Service (`specialUse`), `FileProvider`, `MediaPlayer`, `BitmapFactory`.
 - **Concurrency & Race Safety:**

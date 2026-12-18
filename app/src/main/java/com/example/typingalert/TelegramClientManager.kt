@@ -887,25 +887,6 @@ object TelegramClientManager {
         enforceDeletedMediaCap()
     }
 
-    @Suppress("unused")
-    private fun addDeletedMessageOld(entry: DeletedMessageEntry) {
-        var evicted: List<DeletedMessageEntry>
-        val removed = synchronized(this) {
-            val current = _deletedMessages.value
-            evicted = (listOf(entry) + current).take(100)
-            val removedEntries = current.filterNot { it in evicted }
-            _deletedMessages.update { evicted }
-            removedEntries
-        }
-        removed.forEach { removedEntry ->
-            removedEntry.mediaPath?.let { deleteMediaFile(it) }
-            removedEntry.thumbnailPath?.let { deleteMediaFile(it) }
-        }
-        saveDeletedMessages()
-        enforceDeletedMediaCap()
-    }
-
-
     private fun loadCachedUnreadMessages() {
         val prefs = preferences ?: return
         runCatching {
@@ -1080,30 +1061,6 @@ object TelegramClientManager {
             }
         }
         pathsToDelete.forEach { deleteMediaFile(it) }
-        saveDeletedMessages()
-    }
-
-    @Suppress("unused")
-    private fun enforceDeletedMediaCapOld() {
-        var totalBytes = _deletedMessages.value.sumOf { entry ->
-            listOf(entry.mediaPath, entry.thumbnailPath).filterNotNull().sumOf { path ->
-                runCatching { File(path).length() }.getOrDefault(0L)
-            }
-        }
-        if (totalBytes <= MAX_DELETED_MEDIA_BYTES) return
-        val ordered = _deletedMessages.value.sortedBy { it.deletedTimestamp }
-        val remaining = _deletedMessages.value.toMutableList()
-        for (entry in ordered) {
-            if (totalBytes <= MAX_DELETED_MEDIA_BYTES) break
-            val size = listOf(entry.mediaPath, entry.thumbnailPath).filterNotNull().sumOf { path ->
-                runCatching { File(path).length() }.getOrDefault(0L)
-            }
-            entry.mediaPath?.let { deleteMediaFile(it) }
-            entry.thumbnailPath?.let { deleteMediaFile(it) }
-            remaining.remove(entry)
-            totalBytes -= size
-        }
-        _deletedMessages.update { remaining }
         saveDeletedMessages()
     }
 

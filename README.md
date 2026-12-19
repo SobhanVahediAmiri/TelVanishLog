@@ -107,6 +107,7 @@ Then run:
 1. Obtain a personal `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org) (**API development tools**).
 2. Grant notification permission when prompted and set **Settings → Apps → TelVanishLog → Battery → Unrestricted** so Android does not throttle the foreground socket when the screen is off.
 3. Typing indicators only appear for 1-on-1 private cloud chats where your account is permitted to see the contact's **Last Seen & Online** status.
+4. **Troubleshooting:** If **Deleted** alerts keep working after a long time while **Typing** alerts stop, Telegram may have stopped pushing ephemeral typing updates to the older session. Tap **Log out** and sign back in to refresh the session *(note that logging out clears local logs and saved media)*.
 
 ---
 
